@@ -1,0 +1,234 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5e03941..84b3193 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -361,7 +361,26 @@ endif()
+ add_subdirectory("third_party/fpattern")
+ target_link_libraries(${EXECUTABLE_NAME} fpattern::fpattern)
+ 
+-if(FALLOUT_VENDORED)
++if(EMSCRIPTEN)
++    target_compile_options(${EXECUTABLE_NAME} PRIVATE -sUSE_SDL=2 -sUSE_ZLIB=1)
++    target_link_options(${EXECUTABLE_NAME} PRIVATE
++        -sUSE_SDL=2
++        -sUSE_ZLIB=1
++        -sASYNCIFY=1
++        -sASYNCIFY_STACK_SIZE=262144
++        -sALLOW_MEMORY_GROWTH=1
++        -sINITIAL_MEMORY=268435456
++        -sMAXIMUM_MEMORY=2147483648
++        -sSTACK_SIZE=1048576
++        -sFORCE_FILESYSTEM=1
++        -sEXIT_RUNTIME=0
++        -sINVOKE_RUN=0
++        -sMODULARIZE=1
++        -sEXPORT_NAME=createFalloutModule
++        "-sEXPORTED_RUNTIME_METHODS=[FS,callMain,ccall]"
++        -lidbfs.js
++    )
++elseif(FALLOUT_VENDORED)
+     add_subdirectory("third_party/zlib")
+     add_subdirectory("third_party/sdl2")
+ else()
+diff --git a/src/audio_engine.cc b/src/audio_engine.cc
+index 6523c5c..8fb6398 100644
+--- a/src/audio_engine.cc
++++ b/src/audio_engine.cc
+@@ -99,7 +99,11 @@ bool audioEngineInit()
+     desiredSpec.freq = 22050;
+     desiredSpec.format = AUDIO_S16;
+     desiredSpec.channels = 2;
++    #ifdef __EMSCRIPTEN__
++    desiredSpec.samples = 4096;
++#else
+     desiredSpec.samples = 1024;
++#endif
+     desiredSpec.callback = audioEngineMixin;
+ 
+     gAudioEngineDeviceId = SDL_OpenAudioDevice(nullptr, 0, &desiredSpec, &gAudioEngineSpec, SDL_AUDIO_ALLOW_ANY_CHANGE);
+diff --git a/src/dinput.cc b/src/dinput.cc
+index 171d529..a7fbbf1 100644
+--- a/src/dinput.cc
++++ b/src/dinput.cc
+@@ -1,7 +1,28 @@
+ #include "dinput.h"
+ 
++#ifdef __EMSCRIPTEN__
++#include "mouse.h"
++#endif
++
+ namespace fallout {
+ 
++#ifdef __EMSCRIPTEN__
++static bool gWebMouseSeen = false;
++// Buttons pressed since the last poll. Keeps short clicks from being missed
++// when a frame takes long.
++static Uint32 gWebMousePressedMask = 0;
++static int webMouseWatch(void*, SDL_Event* event)
++{
++    if (event->type == SDL_MOUSEMOTION || event->type == SDL_MOUSEBUTTONDOWN) {
++        gWebMouseSeen = true;
++    }
++    if (event->type == SDL_MOUSEBUTTONDOWN) {
++        gWebMousePressedMask |= SDL_BUTTON(event->button.button);
++    }
++    return 0;
++}
++#endif
++
+ static int gMouseWheelDeltaX = 0;
+ static int gMouseWheelDeltaY = 0;
+ 
+@@ -53,7 +74,27 @@ bool mouseDeviceGetData(MouseData* mouseState)
+     // update mouse position manually.
+     SDL_PumpEvents();
+ 
++#ifdef __EMSCRIPTEN__
++    // Browsers need pointer lock for relative mode. Move the game cursor to the
++    // absolute canvas position instead, expressed as a delta.
++    int absoluteX;
++    int absoluteY;
++    Uint32 buttons = SDL_GetMouseState(&absoluteX, &absoluteY);
++    buttons |= gWebMousePressedMask;
++    gWebMousePressedMask = 0;
++    if (gWebMouseSeen) {
++        int cursorX;
++        int cursorY;
++        mouseGetPosition(&cursorX, &cursorY);
++        mouseState->x = absoluteX - cursorX;
++        mouseState->y = absoluteY - cursorY;
++    } else {
++        mouseState->x = 0;
++        mouseState->y = 0;
++    }
++#else
+     Uint32 buttons = SDL_GetRelativeMouseState(&(mouseState->x), &(mouseState->y));
++#endif
+     mouseState->buttons[0] = (buttons & SDL_BUTTON(SDL_BUTTON_LEFT)) != 0;
+     mouseState->buttons[1] = (buttons & SDL_BUTTON(SDL_BUTTON_RIGHT)) != 0;
+     mouseState->wheelX = gMouseWheelDeltaX;
+@@ -93,7 +134,12 @@ bool keyboardDeviceGetData(KeyboardData* keyboardData)
+ // 0x4E070C
+ bool mouseDeviceInit()
+ {
++#ifdef __EMSCRIPTEN__
++    SDL_AddEventWatch(webMouseWatch, nullptr);
++    return true;
++#else
+     return SDL_SetRelativeMouseMode(SDL_TRUE) == 0;
++#endif
+ }
+ 
+ // 0x4E078C
+diff --git a/src/input.cc b/src/input.cc
+index 33acd6e..76d1f79 100644
+--- a/src/input.cc
++++ b/src/input.cc
+@@ -1,4 +1,5 @@
+ #include "input.h"
++#include "web_yield.h"
+ 
+ #include <SDL.h>
+ 
+@@ -511,6 +512,7 @@ void screenshotHandlerConfigure(int keyCode, ScreenshotHandler* handler)
+ // 0x4C9370
+ unsigned int getTicks()
+ {
++    webYield();
+     return SDL_GetTicks();
+ }
+ 
+@@ -907,6 +909,8 @@ void _GNW95_process_message()
+     // is disabled, because if we ignore it, we'll never be able to reactivate
+     // it again.
+ 
++    webYield();
++
+     KeyboardData keyboardData;
+     SDL_Event e;
+     while (SDL_PollEvent(&e)) {
+diff --git a/src/mouse.cc b/src/mouse.cc
+index 70f9dc8..5da72c2 100644
+--- a/src/mouse.cc
++++ b/src/mouse.cc
+@@ -1,5 +1,9 @@
+ #include "mouse.h"
+ 
++#include <SDL.h>
++
++#include "web_yield.h"
++
+ #include "color.h"
+ #include "dinput.h"
+ #include "input.h"
+@@ -369,6 +373,8 @@ void mouseHideCursor()
+ // 0x4CA59C
+ void _mouse_info()
+ {
++    webYield();
++
+     if (!gMouseInitialized) {
+         return;
+     }
+diff --git a/src/svga.cc b/src/svga.cc
+index 8acca96..fcd8d0e 100644
+--- a/src/svga.cc
++++ b/src/svga.cc
+@@ -1,4 +1,5 @@
+ #include "svga.h"
++#include "web_yield.h"
+ 
+ #include <limits.h>
+ #include <string.h>
+@@ -173,7 +174,9 @@ int _init_vesa_mode(int width, int height)
+ int _GNW95_init_window(int width, int height, bool fullscreen, int scale)
+ {
+     if (gSdlWindow == nullptr) {
++#ifndef __EMSCRIPTEN__
+         SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
++#endif
+ 
+         Uint32 windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI;
+ 
+@@ -413,6 +416,7 @@ void renderPresent()
+     SDL_RenderClear(gSdlRenderer);
+     SDL_RenderCopy(gSdlRenderer, gSdlTexture, nullptr, nullptr);
+     SDL_RenderPresent(gSdlRenderer);
++    webYield(true);
+ }
+ 
+ } // namespace fallout
+diff --git a/src/web_yield.h b/src/web_yield.h
+new file mode 100644
+index 0000000..9e12ebf
+--- /dev/null
++++ b/src/web_yield.h
+@@ -0,0 +1,28 @@
++#ifndef FALLOUT_WEB_YIELD_H_
++#define FALLOUT_WEB_YIELD_H_
++
++#ifdef __EMSCRIPTEN__
++#include <emscripten.h>
++
++namespace fallout {
++
++// Gives control back to the browser, at most about every 8 ms.
++// Needed because the engine has many blocking loops.
++inline void webYield(bool force = false)
++{
++    static double last = 0;
++    double now = emscripten_get_now();
++    if (force || now - last > 8.0) {
++        emscripten_sleep(0);
++        last = emscripten_get_now();
++    }
++}
++
++} // namespace fallout
++#else
++namespace fallout {
++inline void webYield(bool = false) {}
++}
++#endif
++
++#endif

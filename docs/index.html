@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fallout 2 in the browser</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="launcher">
+  <h1>Fallout 2</h1>
+  <p class="sub">Community Edition engine, running in your browser. Bring your own game files.</p>
+
+  <section id="setup">
+    <p>Pick the folder of your installed Fallout 2 (GOG or Steam). It must contain <code>master.dat</code>, <code>critter.dat</code> and <code>patch000.dat</code>.</p>
+    <label class="btn" for="folder">Choose game folder</label>
+    <input id="folder" type="file" webkitdirectory multiple hidden>
+    <p class="small">Your files stay on your computer. The page copies them into this browser's private storage once (about 500 MB).</p>
+  </section>
+
+  <section id="ready" hidden>
+    <p>Game files found in browser storage.</p>
+    <label>Resolution
+      <select id="res">
+        <option value="640x480">640 x 480 (original)</option>
+        <option value="800x600">800 x 600</option>
+        <option value="1024x768">1024 x 768</option>
+        <option value="1280x720" selected>1280 x 720</option>
+        <option value="1600x900">1600 x 900</option>
+      </select>
+    </label>
+    <button id="play" class="btn">Play</button>
+    <div class="row">
+      <button id="forget" class="link">Remove stored game files</button>
+    </div>
+  </section>
+
+  <div id="progress" hidden>
+    <div id="bar"><div id="fill"></div></div>
+    <p id="status"></p>
+  </div>
+  <p id="error" class="error" hidden></p>
+</main>
+
+<div id="stage" hidden>
+  <canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+  <div id="toolbar">
+    <button id="fs">Fullscreen</button>
+    <button id="export">Export saves</button>
+    <label class="btnlike">Import saves<input id="import" type="file" accept=".zip" hidden></label>
+    <span id="savestate"></span>
+  </div>
+</div>
+<script src="app.js" type="module"></script>
+</body>
+</html>
